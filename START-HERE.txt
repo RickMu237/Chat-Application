@@ -1,0 +1,79 @@
+Chat Platform — start here
+════════════════════════════════════════════════════════════════
+
+WHAT YOU NEED
+
+  • Node.js 20 or newer            https://nodejs.org  (LTS button)
+  • PostgreSQL 17 with pgvector
+
+  Easiest database (any OS, includes pgvector):
+
+    docker run -d --name chat-pg -p 5432:5432 \
+      -e POSTGRES_USER=chat -e POSTGRES_PASSWORD=chat_dev_password \
+      -e POSTGRES_DB=chatapp pgvector/pgvector:pg17
+
+  Already have PostgreSQL? Create the database once:
+
+    sudo -u postgres psql -c "CREATE USER chat WITH PASSWORD 'chat_dev_password' CREATEDB;"
+    sudo -u postgres psql -c "CREATE DATABASE chatapp OWNER chat;"
+    sudo -u postgres psql -d chatapp -c "CREATE EXTENSION vector;"
+    sudo -u postgres psql -d chatapp -c "CREATE EXTENSION pg_trgm;"
+    sudo -u postgres psql -d chatapp -c 'CREATE EXTENSION "uuid-ossp";'
+
+  pgvector needs superuser to install, which is why those three
+  CREATE EXTENSION lines run as postgres rather than as the app user.
+
+THEN
+
+    node run.mjs
+
+  First run installs dependencies (~30 s), applies migrations, seeds
+  demo data, builds the web client, and starts the API and worker.
+
+  Open http://localhost:3000
+  Sign in:  maya@northwind.dev / password123
+
+────────────────────────────────────────────────────────────────
+WHY DEPENDENCIES INSTALL LOCALLY
+
+  node_modules is intentionally NOT included. Several dependencies
+  (esbuild, the Prisma query engine, rollup) ship compiled binaries
+  that differ per operating system and CPU. Copying a node_modules
+  folder from Linux to Windows produces:
+
+      Error: You installed esbuild for another platform...
+
+  npm downloads the correct binaries for your machine in about
+  30 seconds, so `node run.mjs` handles it for you.
+
+  Run `npm run doctor` at any time to check your environment,
+  including whether installed binaries match your platform.
+
+────────────────────────────────────────────────────────────────
+WHAT IS IN HERE
+
+  apps/api/      TypeScript API — modular monolith, Clean Architecture
+  apps/worker/   background jobs: AI indexing, notifications, cleanup
+  client/        React 19 UI (source; built on first run)
+  prisma/        14 models + 3 migrations (PostgreSQL + pgvector)
+  supabase/      setup.sql — storage bucket, RLS policies, realtime
+  docs/          STACK-AUDIT.md, architecture, API spec, event catalog
+
+────────────────────────────────────────────────────────────────
+OTHER COMMANDS
+
+  npm run dev        API + worker + rebuilt client
+  npm start          production-style start
+  npm test           39 domain/integration + 13 HTTP tests
+  npm run seed       reseed demo data
+  npm run reset:db   drop, re-migrate, reseed
+  docker compose up  everything including PostgreSQL, no Node needed
+
+────────────────────────────────────────────────────────────────
+OPTIONAL SERVICES — off by default, activate from .env
+
+  SUPABASE_URL + keys   Supabase Storage, Auth verification, Realtime
+  REDIS_URL             shared cache (falls back to in-process)
+  AI_API_KEY            real LLM + 1536-dim embeddings
+
+  GET /api/health reports what is actually active.

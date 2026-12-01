@@ -1,0 +1,243 @@
+// Chat Platform — Prisma schema
+// Target: PostgreSQL 17 (Supabase-compatible; identical schema runs on Supabase)
+//
+// Design notes
+//  • IDs are application-generated UUIDv7 strings (time-ordered) → TEXT keys.
+//  • Timestamps stored as TIMESTAMP(3) — the app passes JS Dates directly.
+//  • `seq` is a per-conversation ordering counter (monotonic, gap-free per room).
+//  • Vector column for semantic search is declared via a migration because
+//    Prisma's native `vector` type is preview-gated; see migrations/.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @db.Text
+  email        String   @unique @db.Text
+  handle       String   @unique @db.Text
+  displayName  String   @map("display_name") @db.Text
+  passwordHash String   @map("password_hash") @db.Text
+  avatarColor  String   @default("#6366f1") @map("avatar_color") @db.Text
+  bio          String   @default("") @db.Text
+  isBot        Boolean  @default(false) @map("is_bot")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamp(3)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamp(3)
+
+  sessions          RefreshSession[]
+  memberships       ConversationMember[]
+  messages          Message[]
+  receipts          MessageReceipt[]
+  reactions         Reaction[]
+  attachments       Attachment[]
+  notifications     Notification[]
+  conversationsOwned Conversation[] @relation("ConversationCreator")
+
+  @@map("users")
+}
+
+model RefreshSession {
+  id         String    @id @db.Text
+  userId     String    @map("user_id") @db.Text
+  tokenHash  String    @unique @map("token_hash") @db.Text
+  userAgent  String    @default("") @map("user_agent") @db.Text
+  ip         String    @default("") @db.Text
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamp(3)
+  lastUsedAt DateTime  @default(now()) @map("last_used_at") @db.Timestamp(3)
+  expiresAt  DateTime  @map("expires_at") @db.Timestamp(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamp(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId], map: "idx_sessions_user")
+  @@map("refresh_sessions")
+}
+
+model Conversation {
+  id            String    @id @db.Text
+  type          String    @db.Text // 'direct' | 'group'
+  name          String?   @db.Text
+  description   String    @default("") @db.Text
+  avatarColor   String    @default("#8b5cf6") @map("avatar_color") @db.Text
+  createdBy     String    @map("created_by") @db.Text
+  directKey     String?   @unique @map("direct_key") @db.Text
+  lastMessageAt DateTime? @map("last_message_at") @db.Timestamp(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamp(3)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamp(3)
+
+  creator User                 @relation("ConversationCreator", fields: [createdBy], references: [id])
+  members ConversationMember[]
+  messages Message[]
+
+  @@map("conversations")
+}
+
+model ConversationMember {
+  conversationId   String    @map("conversation_id") @db.Text
+  userId           String    @map("user_id") @db.Text
+  role             String    @default("member") @db.Text // owner | admin | member
+  joinedAt         DateTime  @default(now()) @map("joined_at") @db.Timestamp(3)
+  lastReadAt       DateTime? @map("last_read_at") @db.Timestamp(3)
+  lastReadMessageId String?  @map("last_read_message_id") @db.Text
+  lastReadSeq      Int       @default(0) @map("last_read_seq")
+  clearedAt        DateTime? @map("cleared_at") @db.Timestamp(3)
+  muted            Boolean   @default(false)
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, userId])
+  @@index([userId], map: "idx_members_user")
+  @@map("conversation_members")
+}
+
+model Message {
+  id             String    @id @db.Text
+  conversationId String    @map("conversation_id") @db.Text
+  senderId       String    @map("sender_id") @db.Text
+  clientId       String?   @map("client_id") @db.Text
+  type           String    @default("text") @db.Text // text | attachment | system
+  body           String    @default("") @db.Text
+  attachmentId   String?   @map("attachment_id") @db.Text
+  replyToId      String?   @map("reply_to_id") @db.Text
+  seq            Int
+  editedAt       DateTime? @map("edited_at") @db.Timestamp(3)
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamp(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamp(3)
+
+  conversation Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User             @relation(fields: [senderId], references: [id])
+  receipts     MessageReceipt[]
+  reactions    Reaction[]
+
+  @@unique([conversationId, seq], map: "messages_conversation_id_seq_key")
+  @@unique([conversationId, senderId, clientId], map: "messages_conversation_id_sender_id_client_id_key")
+  @@index([conversationId, seq(sort: Desc)], map: "idx_messages_conv_seq")
+  @@map("messages")
+}
+
+model MessageReceipt {
+  messageId   String    @map("message_id") @db.Text
+  userId      String    @map("user_id") @db.Text
+  deliveredAt DateTime? @map("delivered_at") @db.Timestamp(3)
+  readAt      DateTime? @map("read_at") @db.Timestamp(3)
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+  @@map("message_receipts")
+}
+
+model Reaction {
+  messageId String   @map("message_id") @db.Text
+  userId    String   @map("user_id") @db.Text
+  emoji     String   @db.Text
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(3)
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId, emoji])
+  @@map("reactions")
+}
+
+model TypingState {
+  conversationId String @map("conversation_id") @db.Text
+  userId         String @map("user_id") @db.Text
+  expiresAt      BigInt @map("expires_at")
+
+  @@id([conversationId, userId])
+  @@map("typing_state")
+}
+
+model Attachment {
+  id           String    @id @db.Text
+  uploaderId   String    @map("uploader_id") @db.Text
+  originalName String    @map("original_name") @db.Text
+  mimeType     String    @map("mime_type") @db.Text
+  sizeBytes    Int       @map("size_bytes")
+  storageKey   String    @map("storage_key") @db.Text
+  checksum     String    @default("") @db.Text
+  status       String    @default("pending") @db.Text // pending | uploaded | claimed
+  messageId    String?   @map("message_id") @db.Text
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamp(3)
+
+  uploader User @relation(fields: [uploaderId], references: [id])
+
+  @@index([messageId], map: "idx_attachments_message")
+  @@map("attachments")
+}
+
+model EventOutbox {
+  id          String    @id @db.Text
+  eventName   String    @map("event_name") @db.Text
+  payload     String    @db.Text
+  occurredAt  DateTime  @default(now()) @map("occurred_at") @db.Timestamp(3)
+  publishedAt DateTime? @map("published_at") @db.Timestamp(3)
+  attempts    Int       @default(0)
+  lastError   String?   @map("last_error") @db.Text
+
+  @@index([publishedAt, occurredAt], map: "idx_outbox_unpublished")
+  @@map("event_outbox")
+}
+
+model Job {
+  id          String    @id @db.Text
+  queue       String    @db.Text
+  payload     String    @db.Text
+  runAt       BigInt    @map("run_at")
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(5) @map("max_attempts")
+  lockedBy    String?   @map("locked_by") @db.Text
+  lockedUntil BigInt?   @map("locked_until")
+  lastError   String?   @map("last_error") @db.Text
+  completedAt DateTime? @map("completed_at") @db.Timestamp(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamp(3)
+
+  @@index([queue, completedAt, runAt], map: "idx_jobs_pending")
+  @@map("jobs")
+}
+
+model Notification {
+  id             String    @id @db.Text
+  userId         String    @map("user_id") @db.Text
+  type           String    @db.Text
+  title          String    @db.Text
+  body           String    @db.Text
+  conversationId String?   @map("conversation_id") @db.Text
+  messageId      String?   @map("message_id") @db.Text
+  readAt         DateTime? @map("read_at") @db.Timestamp(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamp(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)], map: "idx_notifications_user")
+  @@map("notifications")
+}
+
+model AiCache {
+  cacheKey  String @id @map("cache_key") @db.Text
+  value     String @db.Text
+  expiresAt BigInt @map("expires_at")
+
+  @@map("ai_cache")
+}
+
+/// Semantic index for the AI assistant (pgvector). `embedding` is a
+/// vector(1536) column added by the SQL migration — Prisma reads it as
+/// Unsupported so the column round-trips untouched.
+model MessageEmbedding {
+  messageId      String   @id @map("message_id") @db.Text
+  conversationId String   @map("conversation_id") @db.Text
+  content        String   @db.Text
+  embedding      Unsupported("vector(1536)")?
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamp(3)
+
+  @@index([conversationId], map: "idx_embeddings_conv")
+  @@map("message_embeddings")
+}

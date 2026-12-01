@@ -1,0 +1,10 @@
+node_modules/
+data/
+# legacy SQLite files from before the PostgreSQL migration
+data/chat.db*
+
+client/dist/
+.env
+*.log
+tests/e2e/screenshots/
+.DS_Store

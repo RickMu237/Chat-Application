@@ -1,0 +1,115 @@
+# ─────────────────────────────────────────────────────────────────────
+# One-command local deployment with PostgreSQL + pgvector.
+#
+#   docker compose up --build
+#   → open http://localhost:3000
+#
+# Sign in with maya@northwind.dev / password123
+#
+# Data persists in two volumes:
+#   chat-platform-data   uploaded files
+#   chat-platform-pgdata PostgreSQL data
+# ─────────────────────────────────────────────────────────────────────
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    container_name: chat-db
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chat_dev_password}
+      POSTGRES_DB: chatapp
+    ports:
+      # Exposed so you can inspect it with psql/Prisma Studio from the host.
+      - "${PGPORT:-5432}:5432"
+    volumes:
+      - chat-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat -d chatapp"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  api:
+    build: .
+    image: chat-platform:local
+    container_name: chat-api
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      DATA_DIR: /data
+      PORT: 3000
+      # Service name "db" resolves on the compose network.
+      DATABASE_URL: postgresql://chat:${POSTGRES_PASSWORD:-chat_dev_password}@db:5432/chatapp?schema=public
+      # Set this before exposing the app to a network. Generate with:
+      #   node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+      JWT_SECRET: ${JWT_SECRET:-please-change-me-in-production-000000000000}
+      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-15m}
+      REFRESH_TOKEN_DAYS: ${REFRESH_TOKEN_DAYS:-30}
+      # Seed demo data on first boot.
+      SEED: "true"
+      # Optional — Redis for a shared cache (see the redis service below).
+      REDIS_URL: ${REDIS_URL:-}
+      # Optional — Supabase Storage / Auth / Realtime.
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
+      SUPABASE_STORAGE_BUCKET: ${SUPABASE_STORAGE_BUCKET:-attachments}
+      # Optional — AI. Without a key the assistant uses the local heuristic.
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-gpt-4o-mini}
+      # Optional — outbound email (logged, not sent, when unset).
+      SMTP_URL: ${SMTP_URL:-}
+      SMTP_FROM: ${SMTP_FROM:-Chat Platform <no-reply@chat.local>}
+    volumes:
+      - chat-data:/data
+    restart: unless-stopped
+
+  worker:
+    image: chat-platform:local
+    container_name: chat-worker
+    depends_on:
+      api:
+        condition: service_started
+    command: ["worker"]
+    environment:
+      NODE_ENV: production
+      DATA_DIR: /data
+      DATABASE_URL: postgresql://chat:${POSTGRES_PASSWORD:-chat_dev_password}@db:5432/chatapp?schema=public
+      JWT_SECRET: ${JWT_SECRET:-please-change-me-in-production-000000000000}
+      # The API owns migrations; the worker must not race it.
+      RUN_MIGRATIONS: "false"
+      REDIS_URL: ${REDIS_URL:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-gpt-4o-mini}
+      SMTP_URL: ${SMTP_URL:-}
+      SMTP_FROM: ${SMTP_FROM:-Chat Platform <no-reply@chat.local>}
+    volumes:
+      - chat-data:/data
+    restart: unless-stopped
+
+  # Uncomment to enable the shared Redis cache, then set REDIS_URL below to
+  # redis://redis:6379 for the api and worker services.
+  #
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: chat-redis
+  #   volumes:
+  #     - chat-redis:/data
+  #   restart: unless-stopped
+
+volumes:
+  chat-data:
+    name: chat-platform-data
+  chat-pgdata:
+    name: chat-platform-pgdata
+  # chat-redis:
+  #   name: chat-platform-redis
